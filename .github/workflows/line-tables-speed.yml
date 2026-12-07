@@ -44,8 +44,8 @@ jobs:
           Write-Host "cores: $env:NUMBER_OF_PROCESSORS"
           cd D:\wk
           foreach ($cfg in '${{ matrix.order }}'.Split(',')) {
-            $args = @('Tools/Scripts/build-webkit', '--jsc-only', '--release', '--no-use-ccache')
-            if ($cfg -eq 'lt') { $args += '--cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON' }
+            $bargs = @('Tools/Scripts/build-webkit', '--jsc-only', '--release', '--no-use-ccache')
+            if ($cfg -eq 'lt') { $bargs += '--cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON' }
             $sw = [Diagnostics.Stopwatch]::StartNew()
             & perl @args 2>&1 | Select-Object -Last 40
             $rc = $LASTEXITCODE
