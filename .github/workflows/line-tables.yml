@@ -1,0 +1,42 @@
+# Throwaway check for WebKit PR 83450: on a real Windows machine, does a PDB
+# built with clang-cl -gline-tables-only still give DbgHelp function names and
+# file:line for backtraces? Builds the same program with /Zi for comparison,
+# linked with both lld-link and MSVC link.exe.
+name: line-tables PDB check
+on:
+  push:
+    branches: [claude/project-thread-9a5i7h]
+    paths: [line-tables/**, .github/workflows/line-tables.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dbghelp:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debug: ['/Zi', '-gline-tables-only']
+        linker: ['lld-link', 'link']
+        opt: ['/O2', '/Od']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and run
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          clang-cl --version | Select-Object -First 1
+          cd line-tables
+          clang-cl /nologo /c /EHsc ${{ matrix.opt }} /GS ${{ matrix.debug }} symtest.cpp /Fosymtest.obj
+          if ($LASTEXITCODE) { exit 1 }
+          & ${{ matrix.linker }} /nologo /DEBUG /OPT:NOICF /OPT:REF symtest.obj dbghelp.lib /OUT:symtest.exe /PDB:symtest.pdb
+          if ($LASTEXITCODE) { exit 1 }
+          $pdb = (Get-Item symtest.pdb).Length
+          $out = & .\symtest.exe
+          $rc = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          $res = ($out | Select-String 'RESULT').Line
+          Write-Host "::notice title=${{ matrix.debug }} ${{ matrix.linker }} ${{ matrix.opt }}::pdb=$pdb bytes; $res; exit=$rc; frames: $((($out | Select-String '#') -join ' | '))"
+          exit $rc
