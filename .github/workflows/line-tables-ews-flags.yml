@@ -32,7 +32,7 @@ jobs:
       - name: Tools
         shell: pwsh
         run: |
-          choco install ccache ninja -y --no-progress | Out-Null
+          choco install ccache ninja gperf -y --no-progress | Out-Null
           $vsllvm = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" | Select-Object -First 1 -ExpandProperty FullName
           "$vsllvm" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
