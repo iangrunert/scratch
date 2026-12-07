@@ -26,13 +26,13 @@ jobs:
         shell: pwsh
         run: |
           function Fail($msg) { Write-Host "::error title=${{ matrix.debug }} ${{ matrix.linker }} ${{ matrix.opt }}::$msg"; exit 1 }
-          $llvm = @("C:\Program Files\LLVM\bin") + (Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+          $llvm = @(Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" -ErrorAction SilentlyContinue | ForEach-Object FullName) + @("C:\Program Files\LLVM\bin")
           $env:PATH = ($llvm -join ';') + ";$env:PATH"
           $cl = Get-Command clang-cl -ErrorAction SilentlyContinue
           if (-not $cl) { Fail "clang-cl not found" }
           $ver = (& clang-cl --version 2>&1 | Select-Object -First 1) -join ''
           cd line-tables
-          $o = (& clang-cl /nologo /c /EHsc ${{ matrix.opt }} /GS ${{ matrix.debug }} symtest.cpp /Fosymtest.obj 2>&1) -join ' '
+          $o = (& clang-cl /nologo /c /EHsc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH ${{ matrix.opt }} /GS ${{ matrix.debug }} symtest.cpp /Fosymtest.obj 2>&1) -join ' '
           if ($LASTEXITCODE) { Fail "compile failed ($ver): $o" }
           $l = (& ${{ matrix.linker }} /nologo /DEBUG /OPT:NOICF /OPT:REF symtest.obj dbghelp.lib /OUT:symtest.exe /PDB:symtest.pdb 2>&1) -join ' '
           if ($LASTEXITCODE) { Fail "link failed: $l" }
