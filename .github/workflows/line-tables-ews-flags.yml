@@ -1,0 +1,82 @@
+# Throwaway check for WebKit PR 83450: run the exact build-webkit command Win-Build-EWS
+# will run after the PR ("--release --cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON") and today's
+# command ("--release") on a Windows runner, Win port, Ninja, ccache, clang-cl.
+# Show which debug flag every C/C++ compile in build.ninja ends up with, prove it in the
+# built objects, check ccache can cache the new flag, and time WTF + JavaScriptCore.
+name: line-tables EWS flags
+on:
+  push:
+    branches: [claude/project-thread-9a5i7h]
+    paths: [line-tables/check_flags.py, line-tables/ninja_stats.py, .github/workflows/line-tables-ews-flags.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: scratch
+      - name: Clone the PR branch (no LayoutTests)
+        shell: bash
+        run: |
+          set -x
+          git clone --depth 1 --filter=blob:none --no-checkout --branch eng/Win-line-tables-only-build-bots https://github.com/iangrunert/WebKit.git D:/wk || { echo "::error title=clone::clone failed"; exit 1; }
+          cd D:/wk
+          git sparse-checkout set Source Tools WebKitLibraries Configurations || { echo "::error title=clone::sparse-checkout failed"; exit 1; }
+          git checkout || { echo "::error title=clone::checkout failed"; exit 1; }
+          echo "::notice title=source::$(git log -1 --format='%h %s')"
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Tools
+        shell: pwsh
+        run: |
+          choco install ccache ninja -y --no-progress | Out-Null
+          $vsllvm = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" | Select-Object -First 1 -ExpandProperty FullName
+          "$vsllvm" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "CC=clang-cl" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CXX=clang-cl" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Configure + build, after the PR (lt) and today (zi)
+        shell: pwsh
+        run: |
+          function Note($t, $m) { Write-Host "::notice title=$t::$m" }
+          Note tools "$((clang-cl --version | Select-Object -First 1)); $((Get-Command ninja,ccache,cmake,perl,ruby,python | ForEach-Object Source) -join ', ')"
+          cd D:\wk
+          $stats = "$env:GITHUB_WORKSPACE\scratch\line-tables"
+          foreach ($cfg in 'lt', 'zi') {
+            $env:WEBKIT_OUTPUTDIR = "D:\out-$cfg"
+            $cmd = @('Tools/Scripts/build-webkit', '--release')
+            if ($cfg -eq 'lt') { $cmd += '--cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON' }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $log = & perl @cmd --generate-project-only 2>&1
+            $rc = $LASTEXITCODE
+            $log | Select-Object -Last 60 | ForEach-Object { Write-Host $_ }
+            $cmakeLine = ($log | Select-String -SimpleMatch 'cmake -DPORT' | Select-Object -First 1).Line
+            Note "configure $cfg" "exit=$rc in $([int]$sw.Elapsed.TotalSeconds)s; perl $($cmd -join ' '); $cmakeLine"
+            if ($rc) { Write-Host "::error title=configure $cfg::$(($log | Select-Object -Last 15) -join ' | ')"; exit 1 }
+            $bd = "D:\out-$cfg\Release"
+            python $stats\check_flags.py $bd $cfg $cfg
+            ccache -z | Out-Null
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $b = & ninja -C $bd WTF 2>&1
+            if ($LASTEXITCODE) { Write-Host "::error title=WTF $cfg::$(($b | Select-Object -Last 10) -join ' | ')"; exit 1 }
+            $wtf1 = [int]$sw.Elapsed.TotalSeconds
+            python $stats\check_flags.py $bd $cfg $cfg WTF
+            ninja -C $bd -t clean WTF | Out-Null
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            & ninja -C $bd WTF 2>&1 | Out-Null
+            $wtf2 = [int]$sw.Elapsed.TotalSeconds
+            $cs = (ccache -s 2>&1) -join ' | '
+            Note "ccache $cfg" "WTF cold ${wtf1}s, rebuild from ccache ${wtf2}s; $cs"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $b = & ninja -C $bd JavaScriptCore 2>&1
+            $rc = $LASTEXITCODE
+            Note "JSC $cfg" "exit=$rc in $([int]$sw.Elapsed.TotalSeconds)s"
+            if ($rc) { Write-Host "::error title=JSC $cfg::$(($b | Select-Object -Last 10) -join ' | ')" }
+            python $stats\ninja_stats.py $bd "$cfg WTF+JSC"
+            python $stats\check_flags.py $bd $cfg $cfg JavaScriptCore
+            Remove-Item -Recurse -Force "D:\out-$cfg\Release\JavaScriptCore\*.obj" -ErrorAction SilentlyContinue
+          }
