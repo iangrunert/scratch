@@ -1,0 +1,59 @@
+# Throwaway benchmark for WebKit PR 83450: build JSCOnly (WTF + bmalloc + JavaScriptCore)
+# on a Windows runner with full debug info (/Zi) and with -DDEBUG_LINE_TABLES_ONLY=ON,
+# same machine, cold build dirs, no ccache, and compare compile vs link time and sizes.
+name: line-tables speed
+on:
+  push:
+    branches: [claude/project-thread-9a5i7h]
+    paths: [line-tables/ninja_stats.py, .github/workflows/line-tables-speed.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  jsc:
+    runs-on: windows-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['zi,lt', 'lt,zi']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: scratch
+      - name: Sparse-clone the PR branch
+        shell: bash
+        run: |
+          git clone --depth 1 --filter=blob:none --no-checkout --branch eng/Win-line-tables-only-build-bots https://github.com/iangrunert/WebKit.git D:/wk
+          cd D:/wk
+          git sparse-checkout set --no-cone '/*' '!/*/' '/Source/' '!/Source/ThirdParty/libwebrtc/' '!/Source/ThirdParty/ANGLE/' '!/Source/ThirdParty/skia/' '!/Source/WebCore/' '!/Source/WebKit/' '!/Source/WebInspectorUI/' '/Tools/' '/WebKitLibraries/' '/Configurations/'
+          git checkout
+          git log -1 --format='%H %s'
+          grep -n "DEBUG_LINE_TABLES_ONLY" Source/cmake/OptionsMSVC.cmake
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build both configurations
+        shell: pwsh
+        run: |
+          $vsllvm = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" | Select-Object -First 1 -ExpandProperty FullName
+          $env:PATH = "$vsllvm;$env:PATH"
+          $env:CC = 'clang-cl'; $env:CXX = 'clang-cl'
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          $env:WEBKIT_OUTPUTDIR = 'D:\out'
+          clang-cl --version | Select-Object -First 1
+          Get-Command ninja, cmake, perl, ruby, python | Format-Table Name, Source
+          Write-Host "cores: $env:NUMBER_OF_PROCESSORS"
+          cd D:\wk
+          foreach ($cfg in '${{ matrix.order }}'.Split(',')) {
+            $args = @('Tools/Scripts/build-webkit', '--jsc-only', '--release', '--no-use-ccache')
+            if ($cfg -eq 'lt') { $args += '--cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON' }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            & perl @args 2>&1 | Select-Object -Last 40
+            $rc = $LASTEXITCODE
+            $sw.Stop()
+            Write-Host "::notice title=line-tables $cfg total::build-webkit exit=$rc in $([int]$sw.Elapsed.TotalSeconds)s (includes cmake + vcpkg ICU)"
+            if ($rc) { Write-Host "::error title=$cfg::build-webkit failed"; exit 1 }
+            $cc = (Select-String -Path D:\out\*\CMakeCache.txt -Pattern 'DEBUG_LINE_TABLES_ONLY' -ErrorAction SilentlyContinue | ForEach-Object Line) -join ' '
+            Write-Host "cache: $cc"
+            python "$env:GITHUB_WORKSPACE\scratch\line-tables\ninja_stats.py" D:\out "$cfg (${{ matrix.order }})"
+            Rename-Item D:\out "D:\out-$cfg"
+          }
