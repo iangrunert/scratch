@@ -1,0 +1,59 @@
+# Throwaway: does Swift 6.4.3's WinSDK.SDKDDKVer submodule break a C module
+# that includes <windows.h> and uses HWND, on a native Windows runner?
+# 6.3.3 is the control. A third step drops SDKDDKVer from the installed
+# modulemap and retries.
+name: Swift SDKDDKVer repro
+on:
+  push:
+    branches: [claude/project-thread-nbtln4]
+    paths: ['.github/workflows/swift-sdkddkver-repro.yml', 'swift-sdkddkver-repro/**']
+  workflow_dispatch:
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        swift: ['6.4.3', '6.3.3']
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-${{ matrix.swift }}-release
+          swift-build: ${{ matrix.swift }}-RELEASE
+      - name: Toolchain info
+        shell: pwsh
+        run: |
+          swiftc --version
+          echo "SDKROOT=$env:SDKROOT"
+          Get-ChildItem -Recurse -Path $env:SDKROOT -Filter '*.modulemap' | Select-String -Pattern 'SDKDDKVer' | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }
+      - name: "Repro (stock modulemap)"
+        id: stock
+        continue-on-error: true
+        shell: pwsh
+        working-directory: swift-sdkddkver-repro
+        run: |
+          swiftc -typecheck -I . main.swift
+          if ($LASTEXITCODE -ne 0) { echo "::warning::Swift ${{ matrix.swift }}: stock repro FAILS"; exit 1 }
+          echo "Swift ${{ matrix.swift }}: stock repro PASSES"
+      - name: "Repro with SDKDDKVer submodule removed"
+        id: patched
+        continue-on-error: true
+        shell: pwsh
+        working-directory: swift-sdkddkver-repro
+        run: |
+          $files = Get-ChildItem -Recurse -Path $env:SDKROOT -Filter '*.modulemap' | Where-Object { Select-String -Path $_.FullName -Pattern 'module\s+SDKDDKVer' -Quiet }
+          if (-not $files) { echo "No SDKDDKVer submodule in this SDK; nothing to remove" }
+          foreach ($f in $files) {
+            $t = Get-Content -Raw $f.FullName
+            $n = [regex]::Replace($t, '(?s)\s*(explicit\s+)?module\s+SDKDDKVer\s*\{[^{}]*\}', '')
+            Set-Content -NoNewline -Path $f.FullName -Value $n
+            echo "Removed SDKDDKVer from $($f.FullName)"
+          }
+          swiftc -typecheck -I . main.swift
+          if ($LASTEXITCODE -ne 0) { echo "::warning::Swift ${{ matrix.swift }}: patched repro FAILS"; exit 1 }
+          echo "Swift ${{ matrix.swift }}: patched repro PASSES"
+      - name: Summary
+        shell: pwsh
+        run: |
+          "Swift ${{ matrix.swift }}: stock=${{ steps.stock.outcome }} patched=${{ steps.patched.outcome }}" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
