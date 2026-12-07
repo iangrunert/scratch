@@ -25,18 +25,22 @@ jobs:
       - name: Build and run
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
-          clang-cl --version | Select-Object -First 1
+          function Fail($msg) { Write-Host "::error title=${{ matrix.debug }} ${{ matrix.linker }} ${{ matrix.opt }}::$msg"; exit 1 }
+          $llvm = @("C:\Program Files\LLVM\bin") + (Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+          $env:PATH = ($llvm -join ';') + ";$env:PATH"
+          $cl = Get-Command clang-cl -ErrorAction SilentlyContinue
+          if (-not $cl) { Fail "clang-cl not found" }
+          $ver = (& clang-cl --version 2>&1 | Select-Object -First 1) -join ''
           cd line-tables
-          clang-cl /nologo /c /EHsc ${{ matrix.opt }} /GS ${{ matrix.debug }} symtest.cpp /Fosymtest.obj
-          if ($LASTEXITCODE) { exit 1 }
-          & ${{ matrix.linker }} /nologo /DEBUG /OPT:NOICF /OPT:REF symtest.obj dbghelp.lib /OUT:symtest.exe /PDB:symtest.pdb
-          if ($LASTEXITCODE) { exit 1 }
+          $o = (& clang-cl /nologo /c /EHsc ${{ matrix.opt }} /GS ${{ matrix.debug }} symtest.cpp /Fosymtest.obj 2>&1) -join ' '
+          if ($LASTEXITCODE) { Fail "compile failed ($ver): $o" }
+          $l = (& ${{ matrix.linker }} /nologo /DEBUG /OPT:NOICF /OPT:REF symtest.obj dbghelp.lib /OUT:symtest.exe /PDB:symtest.pdb 2>&1) -join ' '
+          if ($LASTEXITCODE) { Fail "link failed: $l" }
           $pdb = (Get-Item symtest.pdb).Length
-          $out = & .\symtest.exe
+          $out = & .\symtest.exe 2>&1
           $rc = $LASTEXITCODE
           $out | ForEach-Object { Write-Host $_ }
           $res = ($out | Select-String 'RESULT').Line
-          Write-Host "::notice title=${{ matrix.debug }} ${{ matrix.linker }} ${{ matrix.opt }}::pdb=$pdb bytes; $res; exit=$rc; frames: $((($out | Select-String '#') -join ' | '))"
+          $frames = (($out | Select-String '#') | ForEach-Object Line) -join ' | '
+          Write-Host "::notice title=${{ matrix.debug }} ${{ matrix.linker }} ${{ matrix.opt }}::$ver; pdb=$pdb bytes; $res; exit=$rc; frames: $frames"
           exit $rc
