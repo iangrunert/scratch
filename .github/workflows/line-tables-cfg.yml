@@ -1,0 +1,40 @@
+# Throwaway check: can a clang-cl config file next to clang-cl.exe (tail option "$-gline-tables-only")
+# override /Zi on the existing EWS command lines, which end in "-- <source>" under CMake+Ninja?
+name: line-tables via clang-cl.cfg
+on:
+  push:
+    branches: [claude/project-thread-9a5i7h]
+    paths: [.github/workflows/line-tables-cfg.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cfg:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cfgname: ['clang-cl.cfg', 'x86_64-pc-windows-msvc-clang-cl.cfg', 'x86_64-pc-windows-msvc.cfg']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - shell: pwsh
+        run: |
+          $bin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" | Select-Object -First 1 -ExpandProperty FullName
+          $cl = "$bin\clang-cl.exe"
+          $ver = (& $cl --version | Select-Object -First 1)
+          Set-Content -Path "$bin\${{ matrix.cfgname }}" -Value '$-gline-tables-only' -Encoding ascii
+          cd line-tables
+          $res = @("$ver; cfg=${{ matrix.cfgname }}")
+          # Same shape as CMake's Ninja rule for clang-cl: flags, /Fo, -c, then -- source.
+          $hash = (& $cl /nologo -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /EHsc /O2 /Zi /GS /Fosymtest.obj -c -- symtest.cpp -### 2>&1) -join ' '
+          $res += "config file used: " + ([regex]::Match($hash, 'Configuration file: [^\s]+').Value)
+          $res += "debug-info-kind: " + ([regex]::Match($hash, '-debug-info-kind=[a-z-]+').Value)
+          $o = (& $cl /nologo -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH /EHsc /O2 /Zi /GS /Fosymtest.obj -c -- symtest.cpp 2>&1) -join ' '
+          $res += "compile rc=$LASTEXITCODE $o"
+          if (Test-Path symtest.obj) {
+            & lld-link /nologo /DEBUG symtest.obj dbghelp.lib /OUT:symtest.exe /PDB:symtest.pdb | Out-Null
+            $run = (& .\symtest.exe | Select-String RESULT).Line
+            $res += "run: $run (type_info=0 means line tables only)"
+          }
+          Write-Host "::notice title=cfg ${{ matrix.cfgname }}::$($res -join ' ### ')"
