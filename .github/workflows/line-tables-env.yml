@@ -1,10 +1,10 @@
-# Throwaway check: can the existing Win-Build-EWS command get line tables via the _CL_ env var
-# (appended by clang-cl after the command line), without PR 83450? Original header: run the exact build-webkit command Win-Build-EWS
+# Throwaway check: can the existing Win-Build-EWS command get line tables via the CCC_OVERRIDE_OPTIONS env var
+# (clang driver edits its own argv: prepend -gline-tables-only, delete /Zi), without PR 83450? Original header: run the exact build-webkit command Win-Build-EWS
 # will run after the PR ("--release --cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON") and today's
 # command ("--release") on a Windows runner, Win port, Ninja, ccache, clang-cl.
 # Show which debug flag every C/C++ compile in build.ninja ends up with, prove it in the
 # built objects, check ccache can cache the new flag, and time WTF + JavaScriptCore.
-name: line-tables via _CL_ env
+name: line-tables via CCC_OVERRIDE_OPTIONS
 on:
   push:
     branches: [claude/project-thread-9a5i7h]
@@ -48,19 +48,22 @@ jobs:
           $sum = @()
           foreach ($cfg in 'zi', 'env') {
             $env:WEBKIT_OUTPUTDIR = "D:\out-$cfg"
-            if ($cfg -eq 'env') { $env:_CL_ = '-gline-tables-only' } else { Remove-Item Env:_CL_ -ErrorAction SilentlyContinue }
+            if ($cfg -eq 'env') { $env:CCC_OVERRIDE_OPTIONS = '^-gline-tables-only x/Zi' } else { Remove-Item Env:CCC_OVERRIDE_OPTIONS -ErrorAction SilentlyContinue }
             $log = & perl Tools/Scripts/build-webkit --release --generate-project-only 2>&1
             if ($LASTEXITCODE) { Write-Host "::error title=configure $cfg::$(($log | Select-Object -Last 15) -join ' | ')"; exit 1 }
             $bd = "D:\out-$cfg\Release"
+            $env:CCACHE_DIR = "D:\ccache-$cfg"
             ccache -z | Out-Null
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $b = & ninja -C $bd WTF 2>&1
             $rc = $LASTEXITCODE
             $t = [int]$sw.Elapsed.TotalSeconds
+            ninja -C $bd -t clean WTF | Out-Null
+            & ninja -C $bd WTF 2>&1 | Out-Null
             $nobj = (Get-ChildItem -Recurse "$bd\Source\WTF" -Filter *.obj -ErrorAction SilentlyContinue).Count
             $objs = (python $stats\check_flags.py $bd $cfg zi WTF) | Where-Object { $_ -match '^::notice title=objs' } | ForEach-Object { $_ -replace '^::\w+ title=[^:]*::', '' }
             $cs = ((ccache -sv 2>&1) | Where-Object { $_ -match 'Cacheable|Uncacheable|Hits|Misses|Unsupported' } | ForEach-Object { $_.Trim() }) -join ' | '
-            $sum += "$cfg (_CL_='$env:_CL_'): WTF exit=$rc in ${t}s, $nobj objs on disk; $objs; ccache: $cs"
+            $sum += "$cfg (CCC_OVERRIDE_OPTIONS='$env:CCC_OVERRIDE_OPTIONS'): WTF exit=$rc in ${t}s, $nobj objs on disk; $objs; ccache: $cs"
             if ($rc) { $sum += "error: $(($b | Select-Object -Last 8) -join ' | ')" }
           }
-          Write-Host "::notice title=RESULT _CL_::$($sum -join ' ### ')"
+          Write-Host "::notice title=RESULT CCC_OVERRIDE_OPTIONS::$($sum -join ' ### ')"
