@@ -1,0 +1,66 @@
+# Throwaway check: can the existing Win-Build-EWS command get line tables via the _CL_ env var
+# (appended by clang-cl after the command line), without PR 83450? Original header: run the exact build-webkit command Win-Build-EWS
+# will run after the PR ("--release --cmakeargs=-DDEBUG_LINE_TABLES_ONLY=ON") and today's
+# command ("--release") on a Windows runner, Win port, Ninja, ccache, clang-cl.
+# Show which debug flag every C/C++ compile in build.ninja ends up with, prove it in the
+# built objects, check ccache can cache the new flag, and time WTF + JavaScriptCore.
+name: line-tables via _CL_ env
+on:
+  push:
+    branches: [claude/project-thread-9a5i7h]
+    paths: [.github/workflows/line-tables-env.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: scratch
+      - name: Clone the PR branch (no LayoutTests)
+        shell: bash
+        run: |
+          set -x
+          git clone --depth 1 --filter=blob:none --no-checkout --branch eng/Win-line-tables-only-build-bots https://github.com/iangrunert/WebKit.git D:/wk || { echo "::error title=clone::clone failed"; exit 1; }
+          cd D:/wk
+          git sparse-checkout set Source Tools WebKitLibraries Configurations || { echo "::error title=clone::sparse-checkout failed"; exit 1; }
+          git checkout || { echo "::error title=clone::checkout failed"; exit 1; }
+          echo "::notice title=source::$(git log -1 --format='%h %s')"
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Tools
+        shell: pwsh
+        run: |
+          choco install ccache ninja gperf -y --no-progress | Out-Null
+          $vsllvm = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" | Select-Object -First 1 -ExpandProperty FullName
+          "$vsllvm" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "C:\ProgramData\chocolatey\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "CC=clang-cl" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "CXX=clang-cl" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Today's EWS command, with and without _CL_
+        shell: pwsh
+        run: |
+          cd D:\wk
+          $stats = "$env:GITHUB_WORKSPACE\scratch\line-tables"
+          $sum = @()
+          foreach ($cfg in 'zi', 'env') {
+            $env:WEBKIT_OUTPUTDIR = "D:\out-$cfg"
+            if ($cfg -eq 'env') { $env:_CL_ = '-gline-tables-only' } else { Remove-Item Env:_CL_ -ErrorAction SilentlyContinue }
+            $log = & perl Tools/Scripts/build-webkit --release --generate-project-only 2>&1
+            if ($LASTEXITCODE) { Write-Host "::error title=configure $cfg::$(($log | Select-Object -Last 15) -join ' | ')"; exit 1 }
+            $bd = "D:\out-$cfg\Release"
+            ccache -z | Out-Null
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $b = & ninja -C $bd WTF 2>&1
+            $rc = $LASTEXITCODE
+            $t = [int]$sw.Elapsed.TotalSeconds
+            $nobj = (Get-ChildItem -Recurse "$bd\Source\WTF" -Filter *.obj -ErrorAction SilentlyContinue).Count
+            $objs = (python $stats\check_flags.py $bd $cfg zi WTF) | Where-Object { $_ -match '^::notice title=objs' } | ForEach-Object { $_ -replace '^::\w+ title=[^:]*::', '' }
+            $cs = ((ccache -sv 2>&1) | Where-Object { $_ -match 'Cacheable|Uncacheable|Hits|Misses|Unsupported' } | ForEach-Object { $_.Trim() }) -join ' | '
+            $sum += "$cfg (_CL_='$env:_CL_'): WTF exit=$rc in ${t}s, $nobj objs on disk; $objs; ccache: $cs"
+            if ($rc) { $sum += "error: $(($b | Select-Object -Last 8) -join ' | ')" }
+          }
+          Write-Host "::notice title=RESULT _CL_::$($sum -join ' ### ')"
